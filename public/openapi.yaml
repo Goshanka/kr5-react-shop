@@ -1,0 +1,607 @@
+openapi: 3.0.3
+info:
+  title: ShopProject API
+  version: 1.2.0
+  description: |
+    API учебного магазина диванов. Цены и суммы передаются целыми числами в рублях.
+    Каталог возвращается целиком. Поиск по названию, фильтр и сортировку выполняет SPA.
+    Корзина хранится в браузере. Сервер получает её содержимое при создании заявки.
+servers:
+  - url: http://127.0.0.1:8081/api/v1
+    description: Локальный бэкенд
+tags:
+  - name: Catalog
+    description: Каталог диванов
+  - name: Auth
+    description: Регистрация и вход
+  - name: Orders
+    description: Приём заявок
+paths:
+  /products:
+    get:
+      operationId: getProducts
+      tags: [Catalog]
+      summary: Получить каталог
+      description: Возвращает товары по возрастанию id, включая отсутствующие в наличии.
+      responses:
+        '200':
+          description: Массив товаров. Пустой каталог возвращается как [].
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Product'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createProduct
+      tags: [Catalog]
+      summary: Добавить диван в каталог
+      description: Доступно администратору. Сервер назначает id и артикул. Товар сразу доступен через публичный GET.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductCreate'
+            example:
+              title: Диван Palermo
+              category: modern
+              price: 79990
+              description: Диван с мягкими подушками и обивкой из велюра.
+              image: /images/sofa-1.jpg
+              warrantyMonths: 12
+              isAvailable: true
+      responses:
+        '201':
+          description: Товар добавлен в каталог
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/InvalidJson'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Добавлять товары может только администратор
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: Ошибка валидации товара
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /products/{productId}:
+    get:
+      operationId: getProductById
+      tags: [Catalog]
+      summary: Получить товар по идентификатору
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ProductId'
+          example: 1
+      responses:
+        '200':
+          description: Карточка товара. Поле isAvailable отражает наличие.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+              example:
+                id: 1
+                title: Диван Amelia
+                category: classic
+                price: 89990
+                isAvailable: true
+                isHit: true
+                images: [/images/sofa-1.jpg]
+                description: Бежево-золотистый диван с бархатной обивкой и каретной стяжкой.
+                sku: SKU-001
+                warrantyMonths: 12
+        '400':
+          description: Некорректный идентификатор
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                code: INVALID_PRODUCT_ID
+                message: Идентификатор товара должен быть положительным целым числом.
+        '404':
+          description: Товар не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                code: PRODUCT_NOT_FOUND
+                message: Товар не найден.
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/register:
+    post:
+      operationId: register
+      tags: [Auth]
+      summary: Создать аккаунт и войти
+      description: Публичная регистрация создаёт аккаунт покупателя. E-mail нормализуется и проверяется на уникальность.
+      requestBody:
+        $ref: '#/components/requestBodies/Credentials'
+      responses:
+        '201':
+          $ref: '#/components/responses/AuthSession'
+        '400':
+          $ref: '#/components/responses/InvalidJson'
+        '409':
+          description: Аккаунт с таким e-mail уже существует
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          $ref: '#/components/responses/InvalidCredentialsInput'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /auth/login:
+    post:
+      operationId: login
+      tags: [Auth]
+      summary: Войти в аккаунт
+      requestBody:
+        $ref: '#/components/requestBodies/Credentials'
+      responses:
+        '200':
+          $ref: '#/components/responses/AuthSession'
+        '400':
+          $ref: '#/components/responses/InvalidJson'
+        '401':
+          description: Неверный e-mail или пароль
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                code: INVALID_CREDENTIALS
+                message: Неверный e-mail или пароль.
+        '422':
+          $ref: '#/components/responses/InvalidCredentialsInput'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /orders:
+    get:
+      operationId: getOrderHistory
+      tags: [Orders]
+      summary: Получить историю своих заявок
+      description: |
+        Определите владельца по токену. Верните только его заявки, от новых к старым.
+        Названия товаров сохраняются на момент оформления заявки.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: История заявок. Пустая история возвращается как [].
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/OrderHistoryEntry'
+              example:
+                - id: ORD-1024
+                  createdAt: '2026-12-07T08:30:00Z'
+                  topic: product
+                  subtotal: 89990
+                  discount: 8999
+                  total: 80991
+                  items:
+                    - productId: 1
+                      qty: 1
+                      title: Диван Amelia
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createOrder
+      tags: [Orders]
+      summary: Создать заявку
+      security:
+        - bearerAuth: []
+        - {}
+      description: |
+        Сохранить заявку и вернуть её номер. Если передан токен, привязать заявку
+        к владельцу токена. Гостевые заявки не входят в историю. Сервер проверяет наличие товаров
+        и рассчитывает суммы по актуальным ценам. Один productId может
+        присутствовать в items только один раз.
+        Для заявки без товаров передаётся items = [], итоговые суммы равны нулю.
+        SOFA10 применим при наличии товаров и даёт 10% скидки от суммы товаров
+        с округлением до целого рубля. Клиент передаёт код в верхнем регистре.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderRequest'
+            examples:
+              cart:
+                summary: Заявка с товаром из корзины
+                value:
+                  name: Иван Иванов
+                  email: student@example.com
+                  phone: '+79000000000'
+                  topic: product
+                  message: Прошу уточнить сроки доставки.
+                  agreement: true
+                  items:
+                    - productId: 1
+                      qty: 1
+                  promoCode: SOFA10
+              consultation:
+                summary: Консультация без выбранного товара
+                value:
+                  name: Иван Иванов
+                  email: student@example.com
+                  phone: '+79000000000'
+                  topic: consultation
+                  message: Помогите подобрать диван для гостиной.
+                  agreement: true
+                  items: []
+      responses:
+        '201':
+          description: Заявка создана
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderCreated'
+              example:
+                id: 'ORD-1024'
+                createdAt: '2026-12-07T08:30:00Z'
+                subtotal: 89990
+                discount: 8999
+                total: 80991
+        '400':
+          $ref: '#/components/responses/InvalidJson'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: Товар из заявки исчез из каталога или отсутствует в наличии
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                code: PRODUCT_UNAVAILABLE
+                message: Состав заявки изменился.
+                fields:
+                  items: 'Товар №1 недоступен. Обновите содержимое корзины.'
+        '422':
+          description: Ошибка валидации заявки
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                code: VALIDATION_ERROR
+                message: Исправьте ошибки в форме.
+                fields:
+                  phone: Введите российский телефон в формате +79000000000.
+                  agreement: Подтвердите согласие на обработку данных.
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Токен доступа из ответа регистрации или входа
+  requestBodies:
+    Credentials:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Credentials'
+          example:
+            email: student@example.com
+            password: example-password-01
+  responses:
+    InvalidJson:
+      description: Тело запроса содержит некорректный JSON
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: INVALID_JSON
+            message: Проверьте формат тела запроса.
+    AuthSession:
+      description: Пользователь авторизован
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AuthSession'
+          example:
+            accessToken: example-token
+            expiresAt: '2026-12-07T09:30:00Z'
+            user:
+              id: user-123
+              email: student@example.com
+              role: customer
+    InvalidCredentialsInput:
+      description: Некорректный формат e-mail или пароля
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    Unauthorized:
+      description: Токен отсутствует, просрочен или недействителен
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: UNAUTHORIZED
+            message: Войдите в аккаунт снова.
+    InternalError:
+      description: Внутренняя ошибка сервера
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: INTERNAL_ERROR
+            message: Сервис недоступен. Попробуйте ещё раз.
+  schemas:
+    Credentials:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          pattern: '^[^\s@]+@[^\s@]+\.[^\s@]{2,}$'
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+    AuthSession:
+      type: object
+      required: [accessToken, expiresAt, user]
+      properties:
+        accessToken:
+          type: string
+          minLength: 1
+        expiresAt:
+          type: string
+          format: date-time
+        user:
+          type: object
+          required: [id, email, role]
+          properties:
+            id:
+              type: string
+              minLength: 1
+            email:
+              type: string
+              format: email
+            role:
+              type: string
+              enum: [customer, admin]
+    ProductId:
+      type: integer
+      minimum: 1
+      maximum: 9007199254740991
+    ProductCreate:
+      type: object
+      additionalProperties: false
+      required: [title, category, price, description, image]
+      properties:
+        title:
+          type: string
+          minLength: 2
+          maxLength: 100
+        category:
+          type: string
+          enum: [classic, scandi, modern]
+        price:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+        description:
+          type: string
+          minLength: 5
+          maxLength: 2000
+        image:
+          type: string
+          format: uri-reference
+          maxLength: 2048
+          description: Полный HTTP(S)-адрес фотографии или путь к существующему файлу в /images/
+        warrantyMonths:
+          type: integer
+          minimum: 0
+          maximum: 120
+          default: 12
+        isAvailable:
+          type: boolean
+          default: true
+        isHit:
+          type: boolean
+          default: false
+    Product:
+      type: object
+      required: [id, title, category, price, isAvailable, isHit, images, description, sku, warrantyMonths]
+      properties:
+        id:
+          $ref: '#/components/schemas/ProductId'
+        title:
+          type: string
+          minLength: 1
+          example: Диван Amelia
+        category:
+          type: string
+          enum: [classic, scandi, modern]
+          description: Классика, скандинавский стиль, современные модели
+        price:
+          type: integer
+          minimum: 0
+          example: 89990
+        isAvailable:
+          type: boolean
+        isHit:
+          type: boolean
+        images:
+          type: array
+          minItems: 1
+          description: |
+            Первое изображение используется в карточке. Для файлов из public/images
+            передавайте путь /images/имя-файла. Для файлов на другом сервере
+            передавайте полный HTTP(S)-адрес.
+          items:
+            type: string
+            format: uri-reference
+            example: /images/sofa-1.jpg
+        description:
+          type: string
+          minLength: 1
+        sku:
+          type: string
+          minLength: 1
+          example: SKU-001
+        warrantyMonths:
+          type: integer
+          minimum: 0
+          example: 12
+    OrderItem:
+      type: object
+      additionalProperties: false
+      required: [productId, qty]
+      properties:
+        productId:
+          $ref: '#/components/schemas/ProductId'
+        qty:
+          type: integer
+          minimum: 1
+          maximum: 99
+    OrderRequest:
+      type: object
+      additionalProperties: false
+      required: [name, email, phone, topic, message, agreement, items]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+          description: Длина после обрезки пробельных символов по краям
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          pattern: '^[^\s@]+@[^\s@]+\.[^\s@]{2,}$'
+        phone:
+          type: string
+          pattern: '^\+7[0-9]{10}$'
+          example: '+79000000000'
+        topic:
+          type: string
+          enum: [product, consultation, delivery]
+        message:
+          type: string
+          minLength: 5
+          maxLength: 2000
+          description: Длина после обрезки пробельных символов по краям
+        agreement:
+          type: boolean
+          enum: [true]
+          description: Подтверждение согласия на обработку данных
+        items:
+          type: array
+          description: Позиции заявки с уникальными идентификаторами товаров
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        promoCode:
+          type: string
+          enum: [SOFA10]
+          description: Передаётся только для заявки с товарами
+    OrderCreated:
+      type: object
+      required: [id, createdAt, subtotal, discount, total]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          example: ORD-1024
+        createdAt:
+          type: string
+          format: date-time
+        subtotal:
+          type: integer
+          minimum: 0
+        discount:
+          type: integer
+          minimum: 0
+        total:
+          type: integer
+          minimum: 0
+          description: subtotal минус discount
+    OrderHistoryEntry:
+      allOf:
+        - $ref: '#/components/schemas/OrderCreated'
+        - type: object
+          required: [topic, items]
+          properties:
+            topic:
+              type: string
+              enum: [product, consultation, delivery]
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/OrderHistoryItem'
+    OrderHistoryItem:
+      type: object
+      required: [productId, qty, title]
+      properties:
+        productId:
+          $ref: '#/components/schemas/ProductId'
+        qty:
+          type: integer
+          minimum: 1
+          maximum: 99
+        title:
+          type: string
+          minLength: 1
+    ApiError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          minLength: 1
+          description: Машиночитаемый код ошибки
+        message:
+          type: string
+          minLength: 1
+          description: Сообщение для пользователя
+        fields:
+          type: object
+          description: Ошибки по именам полей запроса
+          additionalProperties:
+            type: string
